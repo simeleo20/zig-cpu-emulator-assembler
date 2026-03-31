@@ -47,8 +47,7 @@ pub fn assemble(allocator: std.mem.Allocator, fileName: []const u8) !void {
     const labels = processed.labels;
     const machineCode = try process(allocator,deLabelRow,labels);
     defer allocator.free(machineCode);
-    
-    saveFile("./machine.txt", machineCode);
+    try saveFile("./machine.txt", machineCode);
 
 
 }
@@ -143,14 +142,15 @@ fn process(allocator: std.mem.Allocator, rows:  [][]const u8, labels:[]Label) ![
 
     for (rows, 0..) |row,i| 
     {
-        try processLine(row, labels, i);
+        const code = try processLine(row, labels, i);
+        try machine.append(allocator, code);
     }
 
     return machine.toOwnedSlice(allocator);
 
 }
 
-fn processLine(line: []const u8, labels:[]Label, rowN:usize) !void
+fn processLine(line: []const u8, labels:[]Label, rowN:usize) !u16
 {
     var words = std.mem.tokenizeAny(u8, line," \t,");
     var tokens: [4][]const u8 = undefined;
@@ -164,9 +164,10 @@ fn processLine(line: []const u8, labels:[]Label, rowN:usize) !void
             count +=1;
         }
     }
-    if (count == 0) return;
+    if (count == 0) return error.blankLineWhy;
     const code = try encodeInstruction(tokens[0..count], labels, rowN);
     std.debug.print(" \t\t\t{x}\n", .{code});
+    return code;
 }
 
 
@@ -280,7 +281,7 @@ fn encodeInstruction(tokens: [][]const u8, labels:[]Label, rowN:usize) !u16 {
 
     switch (opEnum) 
     {
-        .nope => return 0,
+        .nope => return code,
         .add,.addc,.subc,.And,.Or,.ld,.st => {
             const r1:u16 = try trnRegister(tokens[1]);
             const r2:u16 = try trnRegister(tokens[2]);
@@ -430,11 +431,15 @@ fn saveFile(path: []const u8, codes: []const u16) !void {
     const file = try std.fs.cwd().createFile(path, .{});
     defer file.close();
 
-    var writer = file.writer();
+
 
     // Cicliamo su ogni elemento dello slice
     for (codes) |code| {
+        var formatted:[16]u8 = undefined;
+        const hi:u8 = @truncate(code>>8);
+        const lo:u8 = @truncate(code);
+        const formatted2 = try std.fmt.bufPrint(&formatted, "0x{X:0>2},0x{X:0>2},", .{hi,lo});
         // Scrive il numero seguito da un ritorno a capo
-        try writer.print("{x},", .{code});
+        try file.writeAll(formatted2);
     }
 }
