@@ -48,6 +48,8 @@ pub fn assemble(allocator: std.mem.Allocator, fileName: []const u8) !void {
     const machineCode = try process(allocator,deLabelRow,labels);
     defer allocator.free(machineCode);
     
+    saveFile("./machine.txt", machineCode);
+
 
 }
 const Label = struct {
@@ -61,6 +63,8 @@ pub fn preProcess(allocator: std.mem.Allocator, rows:  [][]const u8)!struct { ro
     //var outRows: [][]u8 = undefined;
     var cleanedRows = try std.ArrayList([]const u8).initCapacity(allocator, 10);
     var realCount: usize = 0;
+    var define = std.StringHashMap([]const u8).init(allocator);
+    defer define.deinit();
     for (rows, 0..) |row, i|
     {
         _ = i;
@@ -75,12 +79,54 @@ pub fn preProcess(allocator: std.mem.Allocator, rows:  [][]const u8)!struct { ro
                 .pos = realCount,
             });
         }
+        else if (firstToken[0] == '#')
+        {
+            const first = tokens.next() orelse "";
+            if(define.get( first) != null)
+            {
+                std.debug.print("esiste", .{});
+            }
+            else {
+                try define.put( first , tokens.next() orelse "");
+            }
+        }
         else {
+            
+            var deConstStr = try std.ArrayList(u8).initCapacity(allocator, 1);
+            defer deConstStr.deinit(allocator);
+            tokens.reset();
+            var keyPos: [5]usize = undefined;
+            keyPos[0] = 0;
+            var keyEnd: [5]usize = undefined;
+            keyEnd[0] = 0;
+            keyEnd[1] = 0;
+            var count: u8 = 1;
+
+            while (tokens.next()) |token|
+            {
+                const val = define.get(token);
+                std.debug.print("-{s}-", .{token});
+                if (val != null)
+                {
+                    keyPos[count] = token.ptr-row.ptr;
+                    keyEnd[count] = keyPos[count]+token.len;
+                    try deConstStr.appendSlice(allocator, row[keyEnd[count-1]..keyPos[count]]);
+                    try deConstStr.appendSlice(allocator, val orelse "");
+                    std.debug.print("token-row {any} :", .{token.ptr-row.ptr});
+                    count +=1;
+                }
+            }
+            try deConstStr.appendSlice(allocator, row[keyEnd[count-1]..row.len]);
+
+            std.debug.print("{s}", .{deConstStr.items});
+
+            std.debug.print("\n", .{});
             realCount +=1;
 
-            const lower_row = try allocator.alloc(u8, row.len);
-            
-            _ = std.ascii.lowerString(lower_row, row);
+            const lower_row = try allocator.alloc(u8, deConstStr.items.len);
+            _ = std.ascii.lowerString(lower_row, deConstStr.items);
+            //_ = std.ascii.lowerString(deConstStr.items, deConstStr.items);
+
 
             try cleanedRows.append(allocator, lower_row);
         }
@@ -95,16 +141,16 @@ fn process(allocator: std.mem.Allocator, rows:  [][]const u8, labels:[]Label) ![
 {
     var machine = try std.ArrayList(u16).initCapacity(allocator, 10);
 
-    for (rows) |row| 
+    for (rows, 0..) |row,i| 
     {
-        try processLine(row, labels);
+        try processLine(row, labels, i);
     }
 
     return machine.toOwnedSlice(allocator);
 
 }
 
-fn processLine(line: []const u8, labels:[]Label) !void
+fn processLine(line: []const u8, labels:[]Label, rowN:usize) !void
 {
     var words = std.mem.tokenizeAny(u8, line," \t,");
     var tokens: [4][]const u8 = undefined;
@@ -119,7 +165,7 @@ fn processLine(line: []const u8, labels:[]Label) !void
         }
     }
     if (count == 0) return;
-    const code = try encodeInstruction(tokens[0..count], labels);
+    const code = try encodeInstruction(tokens[0..count], labels, rowN);
     std.debug.print(" \t\t\t{x}\n", .{code});
 }
 
@@ -181,14 +227,18 @@ const opcode = std.static_string_map.StaticStringMap(u8).initComptime(.{
     .{"stop",0xf9},
 });
 
-const jmpCond = std.static_string_map.StaticStringMap(u8).initComptime(.{
-    .{"always",0},    
-    .{"overflow",1},    
+const jmpCond = std.static_string_map.StaticStringMap(u16).initComptime(.{
+    .{"a",0},    
+    .{"o",1},    
     .{"<",2},
     .{"=",3},
     .{">",4},
     .{"!=",5},
-    .{">0",6},
+    .{">=",6},
+    .{"nc",7},
+    .{"c",8},
+    .{"<=",9},
+    
 });
 //(cond == 0)
 //        ||
@@ -209,9 +259,9 @@ const jmpCond = std.static_string_map.StaticStringMap(u8).initComptime(.{
 //        (cond == 8 && carry==1) // C
 //        ||
 //        (cond == 9 && (negative==1 || zero==1)) // <=0
-fn encodeInstruction(tokens: [][]const u8, labels:[]Label) !u16 {
+fn encodeInstruction(tokens: [][]const u8, labels:[]Label, rowN:usize) !u16 {
     //const mnemonic = tokens[0];
-    for (tokens) |tok| std.debug.print("{s} ", .{tok});
+    for (tokens) |tok| std.debug.print("-{s}- ", .{tok,});
     const op = opcode.get(tokens[0]) orelse return error.invalid_opcode;
     var code: u16 = 0;
     if (op < 16)
@@ -246,11 +296,15 @@ fn encodeInstruction(tokens: [][]const u8, labels:[]Label) !u16 {
             return code;
         },
         .jump => {
-
+            //const r1:u16 = try trnRegister(tokens[1]);
+            const cond = jmpCond.get(tokens[1]) orelse 0;
+            const imm:u16 = try trnImm8(tokens[ 2],labels,rowN);
+            code = ((code |  (cond<<8)) | (imm&0xff) );
+            return code;
         },
         .ldi => {
             const r1:u16 = try trnRegister(tokens[1]);
-            const imm:u16 = try trnImm8(tokens[ 2], labels);
+            const imm:u16 = try trnImm8(tokens[ 2],labels,rowN);
             code = (code | (r1<<8))|(imm&0xff) ;
             return code;
         },
@@ -302,13 +356,22 @@ fn trnAbsImm4(token:[]const u8) !u4
     return try std.fmt.parseUnsigned(u4, token, 0);
 }
 
-fn trnImm8(token:[]const u8, labels:[]Label) !u8
+fn trnImm8(token:[]const u8, labels:[]Label, rowN:usize) !u8
 {
     const out= hilo(token, labels);
     if ( out) |val|
     {
         return @bitCast(val);
     }
+    const outi= of(token, rowN, labels);
+
+
+    if ( outi) |val|
+    {
+        const out1:u8 = @bitCast(val);
+        return out1;
+    }
+
     return @bitCast(try std.fmt.parseInt(i8, token, 0));
 }
 fn trnAbsImm8(token:[]const u8) !u8
@@ -323,7 +386,7 @@ fn hilo(token:[]const u8, labels:[]Label) ?u8
     if (token[0]=='h' and token[1] == 'i') f=1;
     if (token[0]=='l' and token[1] == 'o') f=2;
 
-    if ((token[0]=='h' and token[1] == 'i') or (token[0]=='l' and token[1] == 'o'))
+    if (f==1 or f==2)
     {
         var word=std.mem.tokenizeAny(u8, token[2..], " ()");
         const lab = word.next() orelse "";
@@ -332,11 +395,46 @@ fn hilo(token:[]const u8, labels:[]Label) ?u8
         {
             if (std.mem.eql(u8,label.name, lab))
             {
-                const addr:u16 = @truncate(label.pos);
+                const addr:u16 = @truncate(label.pos*2);
                 if (f==1) return @truncate(addr >> 8);
                 if (f==2) return @truncate(addr);
             }
         }
     }
     return null;
+}
+fn of(token:[]const u8, rowN:usize, labels:[]Label) ?i8
+{
+
+
+    if ((token[0]=='o' and token[1] == 'f'))
+    {
+        var word=std.mem.tokenizeAny(u8, token[2..], " ()");
+        const lab = word.next() orelse "";
+
+        for (labels) |label| 
+        {
+            if (std.mem.eql(u8,label.name, lab))
+            {
+                const labelpos: isize = @intCast(label.pos);
+                const row: isize = @intCast(rowN);
+                const addr:i8 = @truncate((labelpos-row-1));
+                std.debug.print("addr: {d}\n", .{addr});
+                return addr;
+            }
+        }
+    }
+    return null;
+}
+fn saveFile(path: []const u8, codes: []const u16) !void {
+    const file = try std.fs.cwd().createFile(path, .{});
+    defer file.close();
+
+    var writer = file.writer();
+
+    // Cicliamo su ogni elemento dello slice
+    for (codes) |code| {
+        // Scrive il numero seguito da un ritorno a capo
+        try writer.print("{x},", .{code});
+    }
 }

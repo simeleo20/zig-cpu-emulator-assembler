@@ -1,5 +1,4 @@
 ; ===== GENERATED CODE =====
-
 main:
     Ldi R2, 10
     push r2
