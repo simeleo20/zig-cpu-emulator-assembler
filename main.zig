@@ -181,7 +181,34 @@ const opcode = std.static_string_map.StaticStringMap(u8).initComptime(.{
     .{"stop",0xf9},
 });
 
-
+const jmpCond = std.static_string_map.StaticStringMap(u8).initComptime(.{
+    .{"always",0},    
+    .{"overflow",1},    
+    .{"<",2},
+    .{"=",3},
+    .{">",4},
+    .{"!=",5},
+    .{">0",6},
+});
+//(cond == 0)
+//        ||
+//        (cond == 1 && overflow==1)
+//        ||
+//        (cond == 2 && negative==1) // <0
+//        ||
+//        (cond == 3 && zero==1) // ==0
+//        ||
+//        (cond == 4 && negative==0 && zero==0) // >0
+//        ||
+//        (cond == 5 && zero==0) // !=0
+//        ||
+//        (cond == 6 && negative==0) // >=0
+//        ||
+//        (cond == 7 && carry==0) // NC
+//        ||
+//        (cond == 8 && carry==1) // C
+//        ||
+//        (cond == 9 && (negative==1 || zero==1)) // <=0
 fn encodeInstruction(tokens: [][]const u8, labels:[]Label) !u16 {
     //const mnemonic = tokens[0];
     for (tokens) |tok| std.debug.print("{s} ", .{tok});
@@ -211,38 +238,45 @@ fn encodeInstruction(tokens: [][]const u8, labels:[]Label) !u16 {
             code = (code | (r1<<8))|(r2<<4)|r3 ;
             return code;
         },
-        .addi,.subi=> {
+        .addi,.subi,.screen=> {
             const r1:u16 = try trnRegister(tokens[1]);
             const r2:u16 = try trnRegister(tokens[2]);
             const imm4:u16 = try trnAbsImm4(tokens[3]);
             code = (code | (r1<<8))|(r2<<4)|imm4 ;
             return code;
         },
-        .jump => return 0,
+        .jump => {
+
+        },
         .ldi => {
             const r1:u16 = try trnRegister(tokens[1]);
             const imm:u16 = try trnImm8(tokens[ 2], labels);
             code = (code | (r1<<8))|(imm&0xff) ;
             return code;
         },
-        .screen => return 0,
         .ldso,.stso  => {
             const r1:u16 = try trnRegister(tokens[1]);
             const imm:u16 = try trnAbsImm8(tokens[ 2]);
             code = (code | (r1<<8))|(imm&0xff) ;
             return code;
         },
-        .push => return 0,
-        .pop => return 0,
-        .sec => return 0,
-        .ret => return 0,
-        .call => return 0,
-        .shl => return 0,
-        .shr => return 0,
-        .not => return 0,
-        .cls => return 0,
-        .stop => return code,
-
+        .push,.pop =>  {
+            const r1:u16 = try trnRegister(tokens[1]);
+            code = (code | (r1<<4)) ;
+            return code;
+        },
+        .sec,.ret,.stop => return code,
+        .call,.shl,.shr,.not  => {
+            const r1:u16 = try trnRegister(tokens[1]);
+            const r2:u16 = try trnRegister(tokens[2]);
+            code = (code | (r1<<4) | r2) ;
+            return code;
+        },
+        .cls => {
+            const rgb:u16 = try trnAbsImm4(tokens[1]);
+            code = (code | rgb) ;
+            return code;
+        },
     }
 
     return 12;
